@@ -1,7 +1,7 @@
 {
     "manifest_version": 3,
-    "name": "__MSG_extensionName__",
-    "short_name": "Bonjourr",
+    "name": "Bonjourr · Abyss",
+    "short_name": "Abyss",
     "version": "22.4.0",
     "description": "__MSG_extensionDesc__",
     "author": "Victor Azevedo and Tahoe Beetschen",
@@ -13,7 +13,7 @@
         "newtab": "index.html"
     },
     "action": {
-        "title": "__MSG_extensionName__"
+        "title": "Bonjourr · Abyss"
     },
     "offline_enabled": true,
     "background": {

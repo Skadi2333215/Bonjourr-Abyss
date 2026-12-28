@@ -1,3 +1,4 @@
+import { toggleOcean } from './abyss.ts'
 import { applyUrls, getUrlsAsCollection, initUrlsEditor, urlsCacheControl } from './urls.ts'
 import { handleBackgroundActions, initBackgroundActionsEvents } from '../contextmenu.ts'
 import { toggleCredits, updateCredits } from './credits.ts'
@@ -91,6 +92,8 @@ export function backgroundsInit(sync: Sync, local: Local, init?: true): void {
     handleBackgroundActions(sync.backgrounds)
     document.getElementById('background-wrapper')?.setAttribute('data-type', sync.backgrounds.type)
 
+    toggleOcean(sync.backgrounds.type === 'abyss')
+
     switch (sync.backgrounds.type) {
         case 'files': {
             localFilesCacheControl(sync.backgrounds, local)
@@ -100,6 +103,8 @@ export function backgroundsInit(sync: Sync, local: Local, init?: true): void {
             urlsCacheControl(sync.backgrounds, local)
             break
         }
+        case 'abyss':
+            return
         case 'color': {
             applyBackground(sync.backgrounds.color)
             break
@@ -256,6 +261,7 @@ export async function backgroundUpdate(update: BackgroundUpdate): Promise<void> 
     switch (data.backgrounds.type) {
         case 'files':
         case 'urls':
+        case 'abyss':
         case 'color': {
             return
         }
@@ -356,7 +362,7 @@ function previewFadein(ms: number): void {
 //	Cache & network
 
 async function backgroundCacheControl(backgrounds: Backgrounds, local: Local, needNew?: boolean): Promise<void> {
-    if (backgrounds.type === 'color') {
+    if (backgrounds.type === 'color' || backgrounds.type === 'abyss') {
         return
     }
 
@@ -471,6 +477,7 @@ async function fetchNewBackgrounds(backgrounds: Backgrounds): Promise<Record<str
     switch (backgrounds.type) {
         case 'files':
         case 'urls':
+        case 'abyss':
         case 'color': {
             throw new Error('Can only fetch with "images" or "videos" type')
         }
@@ -518,6 +525,7 @@ function findCollectionName(backgrounds: Backgrounds, local: Local): string {
     switch (backgrounds.type) {
         case 'files':
         case 'urls':
+        case 'abyss':
         case 'color': {
             throw new Error('Only collection names with "images" or "videos" type')
         }
@@ -565,6 +573,7 @@ function getCollection(backgrounds: Backgrounds, local: Local): CollectionGetRet
     switch (backgrounds.type) {
         case 'files':
         case 'urls':
+        case 'abyss':
         case 'color': {
             throw new Error('Can only fetch with "images" or "videos" type')
         }
@@ -600,6 +609,7 @@ function setCollection(backgrounds: Backgrounds, local: Local): CollectionSetRet
     switch (backgrounds.type) {
         case 'files':
         case 'urls':
+        case 'abyss':
         case 'color': {
             throw new Error('Cannot update with this type')
         }
@@ -852,8 +862,11 @@ function handleBackgroundOptions(backgrounds: Backgrounds): void {
     document.getElementById('solid_options')?.classList.toggle('shown', type === 'color')
     document.getElementById('unsplash_options')?.classList.toggle('shown', type === 'images')
     document.getElementById('background-urls-option')?.classList.toggle('shown', type === 'urls')
-    document.getElementById('background-freq-option')?.classList.toggle('shown', type !== 'color')
-    document.getElementById('background-filters-options')?.classList.toggle('shown', type !== 'color')
+    document.getElementById('background-freq-option')?.classList.toggle('shown', type !== 'color' && type !== 'abyss')
+    document.getElementById('background-filters-options')?.classList.toggle(
+        'shown',
+        type !== 'color' && type !== 'abyss',
+    )
     document.getElementById('background-video-sound-options')?.classList.toggle('shown', withVideos)
 
     handleTextureOptions(backgrounds)
@@ -899,6 +912,7 @@ function handleProviderOptions(backgrounds: Backgrounds): void {
     switch (backgrounds.type) {
         case 'files':
         case 'urls':
+        case 'abyss':
         case 'color': {
             document.getElementById('background-provider-option')?.classList.remove('shown')
             return
@@ -1110,7 +1124,7 @@ export function toggleMuteStatus(muted = true): void {
 }
 
 function isBackgroundType(str = ''): str is Sync['backgrounds']['type'] {
-    return ['files', 'urls', 'images', 'videos', 'color'].includes(str)
+    return ['files', 'urls', 'images', 'videos', 'color', 'abyss'].includes(str)
 }
 function isBackgroundTexture(str = ''): str is Sync['backgrounds']['texture']['type'] {
     return [

@@ -9,6 +9,7 @@ export function toggleCredits(backgrounds: Backgrounds): void {
     const domsave = document.getElementById('a_interface-background-download')
 
     switch (backgrounds.type) {
+        case 'abyss':
         case 'color': {
             domcontainer?.classList.remove('shown')
             return

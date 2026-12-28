@@ -128,7 +128,7 @@ async function updateSearchbar({
         searchbar.engine = engine
         setPlaceholder(searchbar.placeholder, searchbar.engine)
         setEngine(engine)
-        setInput('i_sbengine', engine)
+        if (document.getElementById('i_sbengine')) setInput('i_sbengine', engine)
     }
 
     if (suggestions !== undefined) {
@@ -182,7 +182,8 @@ async function updateSearchbar({
         customEngineForm.accept()
     }
 
-    eventDebounce({ searchbar })
+    if (engine) storage.sync.set({ searchbar })
+    else eventDebounce({ searchbar })
 
     // so that settingsInit() has up to date data if settings are changed before init
     document.dispatchEvent(
@@ -549,6 +550,24 @@ function isValidEngine(str = ''): str is SearchEngines {
 const setEngine = (value = 'google') => {
     handleSearchBarActions(value as SearchEngines)
     domcontainer?.setAttribute('data-engine', value)
+    const button = document.querySelector<HTMLButtonElement>('#sb-engine')
+    const icon = button?.querySelector('img')
+    if (!button || !icon) return
+
+    button.hidden = value !== 'bing' && value !== 'google'
+    if (button.hidden) return
+
+    const next = value === 'bing' ? 'google' : 'bing'
+    icon.src = 'src/assets/interface/' + (value === 'bing' ? 'bing.ico' : 'google-g.png')
+    const target = engineDetails[next].name
+    button.title = document.documentElement.lang.startsWith('zh')
+        ? '切换到' + (next === 'bing' ? '必应' : '谷歌')
+        : 'Switch to ' + target
+    button.setAttribute('aria-label', button.title)
+    button.onclick = () => {
+        domsearchbar?.focus()
+        updateSearchbar({ engine: next })
+    }
 }
 
 const setPlaceholder = (value = '', engine: SearchEngines = 'default') => {

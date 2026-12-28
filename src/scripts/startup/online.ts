@@ -60,7 +60,7 @@ export function onlineAndMobile(): void {
 
         const time = (backgroundLastChange ? new Date(backgroundLastChange) : new Date()).getTime()
         const needNew = needsChange(sync.backgrounds.frequency, time)
-        const notColor = sync.backgrounds.type !== 'color'
+        const notColor = sync.backgrounds.type !== 'color' && sync.backgrounds.type !== 'abyss'
 
         clock(sync)
         weather({ sync, lastWeather })
