@@ -63,6 +63,7 @@ export class OceanEngine {
         })
         this.intersectionObserver.observe(canvas)
 
+        document.addEventListener('visibilitychange', this.schedule)
         this.reducedMotion?.addEventListener('change', this.onMotionPreference)
         if (this.pointer) {
             window.addEventListener('pointermove', this.onPointerMove, { passive: true })
@@ -84,6 +85,7 @@ export class OceanEngine {
         cancelAnimationFrame(this.raf)
         this.resizeObserver.disconnect()
         this.intersectionObserver.disconnect()
+        document.removeEventListener('visibilitychange', this.schedule)
         this.reducedMotion?.removeEventListener('change', this.onMotionPreference)
         window.removeEventListener('pointermove', this.onPointerMove)
         window.removeEventListener('pointerdown', this.onPointerDown)
@@ -105,9 +107,9 @@ export class OceanEngine {
         if (this.frozen) this.drawStill()
     }
 
-    private schedule() {
+    private schedule = () => {
         cancelAnimationFrame(this.raf)
-        if (this.disposed || !this.visible || this.frozen) return
+        if (this.disposed || document.hidden || !this.visible || this.frozen) return
         this.last = performance.now()
         this.raf = requestAnimationFrame(this.frame)
     }
@@ -117,13 +119,15 @@ export class OceanEngine {
         this.last = now
         this.acc += dt
         let steps = 0
-        while (this.acc >= STEP && steps < MAX_STEPS) {
+        // Allow for sub-millisecond jitter in the browser's frame timestamps.
+        while (this.acc + 0.0005 >= STEP && steps < MAX_STEPS) {
             this.world.step(STEP)
             this.acc -= STEP
             steps++
         }
         if (steps === MAX_STEPS) this.acc = 0
-        this.renderer.render(this.world, dt)
+        // High-refresh displays can tick several times between simulation steps.
+        if (steps) this.renderer.render(this.world, steps * STEP)
         this.raf = requestAnimationFrame(this.frame)
     }
 

@@ -13,17 +13,6 @@ import { type Shark, SHARK_NODES, type SharkKind, type World } from './world.ts'
 const ALPHA_LEVELS = 6
 const FISH_ALPHAS = [0.28, 0.42, 0.58, 0.74, 0.9]
 
-// Dot colour classes: blue, green, red, pale; the last entry is the cyan wake.
-const DOT_RGB: [number, number, number][] = [
-    [48, 52, 235],
-    [52, 205, 60],
-    [228, 50, 44],
-    [190, 212, 255],
-    [110, 230, 255],
-]
-const DOT_BASE_ALPHA = [1, 1, 1, 1, 1]
-const WAKE = DOT_RGB.length - 1
-
 const ACCENTS = ['#e0892c', '#e03a32', '#b44ae0', '#33c8cc', '#3cb54a', '#3150e8', '#d9c14a']
 
 export type Theme = 'dark' | 'light'
@@ -452,7 +441,7 @@ export function paintGrid(
 
 export class AsciiRenderer {
     private ctx: CanvasRenderingContext2D
-    private bg: HTMLCanvasElement
+    private grid: CanvasPattern | null = null
     private dpr = 1
     private width = 0
     private height = 0
@@ -470,15 +459,10 @@ export class AsciiRenderer {
     life: Life | null = null
     lifeOpacity = 1
 
-    private dotKind = new Uint8Array(0) // 0 none, 1 blue, 2 green, 3 red, 4 pale
-    private dotPhase = new Float32Array(0)
-    private dotFreq = new Float32Array(0)
     private energy = new Float32Array(0)
     private energyTmp = new Float32Array(0)
     private heat = new Float32Array(0)
-    private bucketOf = new Uint8Array(0)
-    private bucketOrder = new Int32Array(0)
-    private bucketCounts = new Int32Array(DOT_RGB.length * ALPHA_LEVELS + 1)
+    private dots: number[][] = Array.from({ length: ALPHA_LEVELS }, () => [])
     private dotStyles: string[] = []
 
     private sharkFlag = new Uint8Array(0)
@@ -486,8 +470,9 @@ export class AsciiRenderer {
     private sharkKey = new Uint32Array(0)
     private sharkDepth = new Float32Array(0)
     private sharkKind = new Uint8Array(0)
-    /** Cells darkened by a shark's shadow on the seabed. */
-    private sharkShadow = new Uint8Array(0)
+    /** Reuse the centre sample to narrow the segment search for the four edge samples. */
+    private distances = new Float64Array(SHARK_NODES - 1)
+    private candidates = new Uint8Array(SHARK_NODES - 1)
     private spine = new Float32Array(SHARK_NODES * 2)
     private arc = new Float32Array(SHARK_NODES)
     private arcTotal = 1
@@ -513,7 +498,6 @@ export class AsciiRenderer {
         const ctx = canvas.getContext('2d', { alpha: false })
         if (!ctx) throw new Error('2D canvas unavailable')
         this.ctx = ctx
-        this.bg = document.createElement('canvas')
         this.setTheme('dark')
     }
 
@@ -521,13 +505,9 @@ export class AsciiRenderer {
     setTheme(theme: Theme) {
         const p = (this.palette = PALETTES[theme])
         this.dotStyles = []
-        for (let c = 0; c < DOT_RGB.length; c++) {
-            const [r, g, b] = c === WAKE ? p.wake : DOT_RGB[c]
-            const base = c === WAKE ? p.wakeAlpha : DOT_BASE_ALPHA[c]
-            for (let l = 0; l < ALPHA_LEVELS; l++) {
-                const a = (base * (l + 1)) / ALPHA_LEVELS
-                this.dotStyles.push(`rgba(${r},${g},${b},${a.toFixed(3)})`)
-            }
+        const [r, g, b] = p.wake
+        for (let l = 1; l <= ALPHA_LEVELS; l++) {
+            this.dotStyles.push(`rgba(${r},${g},${b},${(p.wakeAlpha * l / ALPHA_LEVELS).toFixed(3)})`)
         }
         const [fr, fg, fb] = p.fish
         this.fishStyles = FISH_ALPHAS.map((a) => `rgba(${fr},${fg},${fb},${a})`)
@@ -547,6 +527,7 @@ export class AsciiRenderer {
     }
 
     resize(width: number, height: number, dpr: number) {
+        if (this.width === width && this.height === height && this.dpr === dpr) return
         const prevCols = this.cols
         const prevRows = this.rows
         this.width = width
@@ -559,49 +540,41 @@ export class AsciiRenderer {
 
         this.canvas.width = Math.round(width * dpr)
         this.canvas.height = Math.round(height * dpr)
-        this.bg.width = this.canvas.width
-        this.bg.height = this.canvas.height
 
         const n = this.cols * this.rows
         if (this.cols !== prevCols || this.rows !== prevRows) {
-            this.dotKind = new Uint8Array(n)
-            this.dotPhase = new Float32Array(n)
-            this.dotFreq = new Float32Array(n)
             this.energy = new Float32Array(n)
             this.energyTmp = new Float32Array(n)
             this.heat = new Float32Array(n)
-            this.bucketOf = new Uint8Array(n)
-            this.bucketOrder = new Int32Array(n)
             this.sharkFlag = new Uint8Array(n)
             this.sharkShade = new Float32Array(n)
             this.sharkKey = new Uint32Array(n)
             this.sharkDepth = new Float32Array(n)
             this.sharkKind = new Uint8Array(n)
-            this.sharkShadow = new Uint8Array(n)
             this.fishStamp = new Uint32Array(n)
         }
 
         if (this.life && (this.cols !== prevCols || this.rows !== prevRows)) this.life.resize(this.cols, this.rows)
 
-        for (let i = 0; i < n; i++) {
-            const col = i % this.cols
-            const row = (i / this.cols) | 0
-            // No ambient dots: the grid stays black. Only the cyan wake lights cells.
-            this.dotKind[i] = 0
-            this.dotPhase[i] = hash3(col, row, 23) * Math.PI * 2
-            this.dotFreq[i] = 0.3 + hash3(col, row, 37) * 1.1
-        }
         this.paintBackground()
     }
 
     private paintBackground() {
-        const g = this.bg.getContext('2d')
+        const { dpr, cw, ch, palette } = this
+        // Repeat only after both grid axes land on whole device pixels.
+        const tile = document.createElement('canvas')
+        let cells = 1
+        while (cells <= 32 && (!Number.isInteger(cells * cw * dpr) || !Number.isInteger(cells * ch * dpr))) cells++
+        const w = cells <= 32 ? cells * cw : this.width
+        const h = cells <= 32 ? cells * ch : this.height
+        tile.width = Math.round(w * dpr)
+        tile.height = Math.round(h * dpr)
+        const g = tile.getContext('2d')
         if (!g) return
-        const { width: W, height: H, dpr, cw, ch } = this
-        g.setTransform(dpr, 0, 0, dpr, 0, 0)
-        g.fillStyle = this.palette.bg
-        g.fillRect(0, 0, W, H)
-        paintGrid(g, W, H, cw, ch, dpr, this.palette.grid)
+        g.fillStyle = palette.bg
+        g.fillRect(0, 0, tile.width, tile.height)
+        paintGrid(g, w, h, cw, ch, dpr, palette.grid)
+        this.grid = this.ctx.createPattern(tile, 'repeat')
     }
 
     render(world: World, dt: number) {
@@ -612,7 +585,6 @@ export class AsciiRenderer {
         this.consumeEvents(world)
         if (this.stage === 'spine' || this.sharkOpacity <= 0) {
             this.sharkFlag.fill(0)
-            this.sharkShadow.fill(0)
         } else {
             this.rasterizeSharks(world.sharks, t)
         }
@@ -622,11 +594,12 @@ export class AsciiRenderer {
         this.life?.step(dt, this.sharkOpacity > 0.5 ? this.sharkFlag : null, this.energy)
 
         ctx.setTransform(1, 0, 0, 1, 0, 0)
-        ctx.drawImage(this.bg, 0, 0)
+        ctx.fillStyle = this.grid ?? this.palette.bg
+        ctx.fillRect(0, 0, this.canvas.width, this.canvas.height)
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
 
         this.markFish(world)
-        this.drawDots(t)
+        this.drawDots()
 
         ctx.font = `600 ${Math.round(ch * 0.74)}px ${this.fontFamily}`
         ctx.textAlign = 'center'
@@ -738,18 +711,16 @@ export class AsciiRenderer {
     /**
      * Classify one point against the current shark (spine/arc already built).
      * Body coordinates: s along the spine (0 snout → 1 tail), v across it.
-     * Writes hit* fields and returns whether the point is on the shark.
+     * Only the centre sample needs full shading. Edge samples only count hits.
      */
-    private sampleShark(px: number, py: number, L: number) {
+    private sampleShark(px: number, py: number, L: number, candidates = 0) {
         const { spine, arc } = this
-        const N = SHARK_NODES
+        const count = candidates || SHARK_NODES - 1
         let best = Infinity
-        let bestS = 0
-        let bestSign = 1
-        let bestNx = 0
-        let bestNy = 0
-        let ahead = false
-        for (let k = 0; k < N - 1; k++) {
+        let segment = 0
+        let fraction = 0
+        for (let j = 0; j < count; j++) {
+            const k = candidates ? this.candidates[j] : j
             const ax = spine[k * 2]
             const ay = spine[k * 2 + 1]
             const sx = spine[(k + 1) * 2] - ax
@@ -760,19 +731,23 @@ export class AsciiRenderer {
             const qx = ax + sx * u
             const qy = ay + sy * u
             const d2 = (px - qx) ** 2 + (py - qy) ** 2
+            if (!candidates) this.distances[k] = d2
             if (d2 < best) {
                 best = d2
-                const len = Math.sqrt(len2)
-                bestS = (arc[k] + u * len) / this.arcTotal
-                bestSign = sx * (py - ay) - sy * (px - ax) >= 0 ? 1 : -1
-                bestNx = (-sy / len) * bestSign
-                bestNy = (sx / len) * bestSign
-                ahead = k === 0 && raw < 0
+                segment = k
+                fraction = raw
             }
         }
 
+        const ax = spine[segment * 2]
+        const ay = spine[segment * 2 + 1]
+        const sx = spine[segment * 2 + 2] - ax
+        const sy = spine[segment * 2 + 3] - ay
+        const len = Math.sqrt(sx * sx + sy * sy || 1)
+        const bestSign = sx * (py - ay) - sy * (px - ax) >= 0 ? 1 : -1
+        const ahead = segment === 0 && fraction < 0
         const a = Math.sqrt(best)
-        const s = bestS
+        const s = (arc[segment] + clamp(fraction, 0, 1) * len) / this.arcTotal
         const u = s * L
         const shape = this.shape
         const w = shape.halfWidth(s) * L
@@ -799,6 +774,9 @@ export class AsciiRenderer {
         }
 
         if (a <= w) {
+            if (candidates) return true
+            const bestNx = (-sy / len) * bestSign
+            const bestNy = (sx / len) * bestSign
             const across = a / (w || 1)
             // Rounded back lit from the top-left; flanks fall off into shadow.
             const facing = (bestNx * -0.6 + bestNy * -0.8) * across
@@ -849,6 +827,7 @@ export class AsciiRenderer {
             // Falcate (sickle) fins get a concave trailing edge.
             !(shape.falcate && inTriangle(u, a, L * p1, 0, L * (p1 + (p2 - p1) * 0.33), tip * 0.55, L * p2, tip))
         ) {
+            if (candidates) return true
             this.hitFlag = shape.spots
                 ? this.spotted(s, a * bestSign, L) || FLAG_FIN
                 : this.marked(s, a * bestSign, L, 0)
@@ -929,10 +908,8 @@ export class AsciiRenderer {
      * Fully covered cells become solid skin; partial cells become edge glyphs.
      */
     private rasterizeSharks(sharks: Shark[], t: number) {
-        const { sharkFlag, sharkShade, sharkKey, sharkDepth, sharkKind, sharkShadow, spine, arc, cw, ch, cols, rows } =
-            this
+        const { sharkFlag, sharkShade, sharkKey, sharkDepth, sharkKind, spine, arc, cw, ch, cols, rows } = this
         sharkFlag.fill(0)
-        sharkShadow.fill(0)
 
         for (const sh of sharks) {
             const L = sh.length
@@ -989,9 +966,9 @@ export class AsciiRenderer {
             const r1 = Math.min(rows - 1, Math.floor((maxY + reach) / ch))
             if (c0 > c1 || r0 > r1) continue
 
-            const skipBeyond = reach + Math.hypot(cw, ch)
-            const shadowDc = Math.round((L * 0.035) / cw) + 1
-            const shadowDr = Math.round((L * 0.02) / ch) + 1
+            const sampleRadius = Math.hypot(cw * 0.25, ch * 0.22)
+            // The widest tail lobe spans 0.27 lengths. Banking can carry the pectoral fins further.
+            const skipBeyond = Math.max(L * 0.27, this.finTipLeft, this.finTipRight) + sampleRadius
 
             for (let r = r0; r <= r1; r++) {
                 for (let c = c0; c <= c1; c++) {
@@ -1004,9 +981,17 @@ export class AsciiRenderer {
                     const s = this.hitS
                     const v = this.hitV
 
+                    // Moving the sample by r can change each distance by at most r.
+                    // Segments further than best + 2r cannot become the nearest.
+                    const limit = (this.hitDist + 2 * sampleRadius) ** 2
+                    let count = 0
+                    for (let j = 0; j < SHARK_NODES - 1; j++) {
+                        if (this.distances[j] <= limit) this.candidates[count++] = j
+                    }
                     let hits = centerHit ? 1 : 0
                     for (let k = 0; k < SUBSAMPLES.length; k += 2) {
-                        if (this.sampleShark(x + SUBSAMPLES[k] * cw, y + SUBSAMPLES[k + 1] * ch, L)) hits++
+                        if (this.sampleShark(x + SUBSAMPLES[k] * cw, y + SUBSAMPLES[k + 1] * ch, L, count)) hits++
+                        if (centerHit && hits >= 3) break
                     }
                     if (hits === 0) continue
                     const coverage = hits / 5
@@ -1022,9 +1007,6 @@ export class AsciiRenderer {
                         sharkFlag[i] = flag
                         const flicker = (hash3(c, r, Math.floor(t * 6)) - 0.5) * 0.06
                         sharkShade[i] = clamp(shade + flicker, 0, 1)
-                        const sc = c + shadowDc
-                        const sr = r + shadowDr
-                        if (sc < cols && sr < rows) sharkShadow[sr * cols + sc] = 1
                     } else {
                         sharkFlag[i] = FLAG_EDGE
                         sharkShade[i] = coverage
@@ -1178,86 +1160,22 @@ export class AsciiRenderer {
         }
     }
 
-    /**
-     * Every cell's dot twinkles on its own clock, is modulated by slow
-     * caustic light bands, and flares cyan where the wake field is strong.
-     * Dots are bucketed by colour/alpha so each bucket is one fillStyle.
-     */
-    private drawDots(t: number) {
-        const {
-            ctx,
-            cols,
-            rows,
-            cw,
-            ch,
-            dotKind,
-            dotPhase,
-            dotFreq,
-            energy,
-            sharkFlag,
-            sharkShadow,
-            fishStamp,
-            frameId,
-        } = this
-        const { bucketOf, bucketOrder, bucketCounts } = this
-        const n = cols * rows
-        const SKIP = bucketCounts.length - 1
-        bucketCounts.fill(0)
-
-        for (let i = 0; i < n; i++) {
-            const e = energy[i]
-            const kind = dotKind[i]
-            if (sharkFlag[i] || fishStamp[i] === frameId || (kind === 0 && e < 0.45)) {
-                bucketOf[i] = SKIP
-                continue
-            }
-            let bucket: number
-            if (e > 0.45) {
-                const level = clamp(Math.floor((e - 0.45) * 5), 0, ALPHA_LEVELS - 1)
-                bucket = WAKE * ALPHA_LEVELS + level
-            } else {
-                const col = i % cols
-                const row = (i / cols) | 0
-                // Dots stay bright and crisp; the twinkle is a gentle breathe, not a fade.
-                const twinkle = 0.5 + 0.5 * Math.sin(t * dotFreq[i] + dotPhase[i])
-                const caustic = 0.85 + 0.15 * Math.sin(col * 0.11 + t * 0.35) * Math.sin(row * 0.17 - t * 0.27)
-                let v = clamp((0.55 + 0.45 * twinkle) * caustic + e * 2, 0, 1)
-                if (sharkShadow[i]) v *= 0.2
-                bucket = (kind - 1) * ALPHA_LEVELS + clamp(Math.floor(v * ALPHA_LEVELS), 0, ALPHA_LEVELS - 1)
-            }
-            bucketOf[i] = bucket
-            bucketCounts[bucket]++
+    /** Only wakes light up the grid. Group visible dots by opacity. */
+    private drawDots() {
+        const { ctx, cols, cw, ch, energy, sharkFlag, fishStamp, frameId, dots } = this
+        for (const bucket of dots) bucket.length = 0
+        for (let i = 0; i < energy.length; i++) {
+            if (energy[i] <= 0.45 || sharkFlag[i] || fishStamp[i] === frameId) continue
+            const level = Math.min(Math.floor((energy[i] - 0.45) * 5), ALPHA_LEVELS - 1)
+            dots[level].push(i)
         }
-
-        // Counting sort cells by bucket.
-        const starts = new Int32Array(bucketCounts.length)
-        for (let b = 1; b < bucketCounts.length; b++) starts[b] = starts[b - 1] + bucketCounts[b - 1]
-        const cursor = starts.slice()
-        for (let i = 0; i < n; i++) {
-            const b = bucketOf[i]
-            if (b !== SKIP) bucketOrder[cursor[b]++] = i
-        }
-
-        const small = Math.max(2, Math.round(cw * 0.19))
-        const large = small + 1
-        for (let b = 0; b < SKIP; b++) {
-            const count = bucketCounts[b]
-            if (!count) continue
+        const size = Math.max(2, Math.round(cw * 0.19)) + 1
+        const dx = Math.round(cw * 0.66 - size / 2)
+        const dy = Math.round(ch * 0.64 - size / 2)
+        for (let b = 0; b < dots.length; b++) {
+            if (!dots[b].length) continue
             ctx.fillStyle = this.dotStyles[b]
-            const size = b >= WAKE * ALPHA_LEVELS ? large : small
-            const start = starts[b]
-            for (let k = start; k < start + count; k++) {
-                const i = bucketOrder[k]
-                const col = i % cols
-                const row = (i / cols) | 0
-                // Sit the dot low-right in its cell, as in the reference.
-                ctx.fillRect(
-                    Math.round(col * cw + cw * 0.66 - size / 2),
-                    Math.round(row * ch + ch * 0.64 - size / 2),
-                    size,
-                    size,
-                )
-            }
+            for (const i of dots[b]) ctx.fillRect((i % cols) * cw + dx, ((i / cols) | 0) * ch + dy, size, size)
         }
     }
 }
